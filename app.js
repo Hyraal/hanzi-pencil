@@ -241,8 +241,13 @@ let queue = [], qIndex = 0, total = 0, writer = null, cur = null, results = {};
 
 function startSession(chars, kind) {
   queue = [];
-  if (kind === 'review' || kind === 'sent') chars.forEach(c => queue.push({ c, stage: 'recall' }));
-  else chars.forEach(c => queue.push({ c, stage: srs[c] ? 'recall' : 'trace' })); // 'trace' = nuovo: prima l'animazione
+  if (kind === 'review' || kind === 'sent') {
+    chars.forEach(c => queue.push({ c, stage: 'recall' }));
+  } else {
+    // ricalco con i tratti solo per quelli mai visti; quelli già in studio partono a memoria
+    chars.filter(c => !srs[c]).forEach(c => queue.push({ c, stage: 'trace' }));
+    shuffle([...chars]).forEach(c => queue.push({ c, stage: 'recall' }));
+  }
   total = queue.length; qIndex = 0; results = { good: 0, ok: 0, fail: 0, relapses: [], goal: false };
   $('#practice').classList.toggle('sent', kind === 'sent');
   show('practice');
@@ -262,10 +267,8 @@ function nextItem() {
 const curChar = () => [...cur.c][cur.k];
 const multi = () => [...cur.c].length > 1;
 
-// caratteri e parole: per ogni carattere 4 caselle 2x2 = ricalco (controllo), a memoria (controllo), 2 libere
-// frasi: una griglia per carattere, affiancate, ciascuna con controllo
+// una griglia 米字格 per ogni carattere della parola, affiancate sulla stessa pagina
 const MI = '<svg class="mi" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="50" x2="100" y2="50"/><line x1="50" y1="0" x2="50" y2="100"/><line x1="0" y1="0" x2="100" y2="100"/><line x1="100" y1="0" x2="0" y2="100"/></svg>';
-const FREE = [2, 3]; // indici delle caselle libere nella griglia 2x2
 let boards = [];
 function boardSize(n) {
   if ($('#practice').classList.contains('sent')) { // frasi: caselle da 120-180 px che vanno a capo
@@ -279,32 +282,27 @@ function boardSize(n) {
   const phone = matchMedia('(max-width: 700px)').matches;
   const stacked = matchMedia('(orientation: portrait), (max-width: 820px)').matches;
   const bodyW = $('.practice-body').clientWidth;
-  const maxH = phone ? innerHeight * 0.62 : stacked ? innerHeight * 0.5 : innerHeight - 190; // due righe di caselle
-  const avail = phone ? innerWidth - 24 : stacked ? Math.min(bodyW, 640) : bodyW - 480; // 440 margine + 40 spazio
-  return Math.floor(Math.min(320, maxH / 2, avail / 2));
+  const max = phone ? Math.min(innerWidth - 24, innerHeight * 0.56)
+    : stacked ? Math.min(innerWidth * 0.86, 560, innerHeight * 0.54) : Math.min(innerHeight * 0.68, 560);
+  const avail = stacked ? bodyW : bodyW - 480; // 440 margine + 40 spazio
+  return Math.floor(Math.min(max, avail / n));
 }
 function buildBoards() {
-  const box = $('#boards'), sent = !!BYCHAR[cur.c].s, n = sent ? [...cur.c].length : 4, s = boardSize(sent ? n : 2);
-  box.classList.toggle('grid', !sent);
+  const box = $('#boards'), chars = [...cur.c], s = boardSize(chars.length);
   box.querySelectorAll('.board').forEach(b => b.remove());
-  boards = Array.from({ length: n }, (_, i) => {
+  boards = chars.map(() => {
     const b = document.createElement('div');
-    b.className = 'board' + (!sent && FREE.includes(i) ? ' free' : ''); b.style.width = b.style.height = s + 'px';
+    b.className = 'board'; b.style.width = b.style.height = s + 'px';
     b.innerHTML = MI + '<div class="writer"></div>';
-    if (!sent && FREE.includes(i)) {
-      const svg = document.createElementNS(SVGNS, 'svg');
-      svg.setAttribute('class', 'inkl'); svg.setAttribute('viewBox', '0 0 100 100'); b.append(svg);
-    }
     box.insertBefore(b, $('#stamp'));
     return b;
   });
-  $('#order').style.maxWidth = Math.min(Math.max(s * (sent ? n : 2), 320), $('.practice-body').clientWidth) + 'px';
+  $('#order').style.maxWidth = Math.min(Math.max(s * chars.length, 320), $('.practice-body').clientWidth) + 'px';
 }
-const activeIdx = () => cur.grid ? (cur.ph === 'A' ? 0 : cur.ph === 'B' ? 1 : -1) : cur.k;
-function markBoards() { const a = activeIdx(); boards.forEach((b, i) => b.classList.toggle('now', boards.length > 1 && !cur.done && i === a)); }
-function showWritten(i, ch = [...cur.c][i]) { // carattere già scritto (serve dopo un ridimensionamento)
+function markBoards() { boards.forEach((b, i) => b.classList.toggle('now', boards.length > 1 && !cur.done && i === cur.k)); }
+function showWritten(i) { // carattere già scritto (serve dopo un ridimensionamento)
   const b = boards[i], s = b.clientWidth;
-  HanziWriter.create(b.querySelector('.writer'), ch, {
+  HanziWriter.create(b.querySelector('.writer'), [...cur.c][i], {
     width: s, height: s, padding: Math.round(s * 0.06), strokeColor: css('--ink'), radicalColor: null,
     charDataLoader: (ch, onLoad, onErr) => STROKES[ch] ? onLoad(STROKES[ch]) : onErr(new Error('no data ' + ch)),
   });
@@ -312,15 +310,15 @@ function showWritten(i, ch = [...cur.c][i]) { // carattere già scritto (serve d
 
 function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
 
-function makeWriter(c, outline, i = cur.k) {
-  const b = boards[i], el = b.querySelector('.writer'); el.innerHTML = ''; el.dataset.c = c;
+function makeWriter(c, outline) {
+  const b = boards[cur.k], el = b.querySelector('.writer'); el.innerHTML = ''; el.dataset.c = c;
   const size = b.clientWidth;
   writer = HanziWriter.create(el, c, {
     width: size, height: size, padding: Math.round(size * 0.06),
     showCharacter: false, showOutline: outline,
     strokeColor: css('--ink'), outlineColor: css('--trace'), radicalColor: null,
     highlightColor: css('--red'), drawingColor: css('--ink'),
-    drawingWidth: Math.max(10, size / 28), strokeAnimationSpeed: 1.2, delayBetweenStrokes: 180,
+    drawingWidth: Math.max(14, size / 28), strokeAnimationSpeed: 1.2, delayBetweenStrokes: 180,
     showHintAfterMisses: 3, highlightOnComplete: true,
     charDataLoader: (ch, onLoad, onErr) => STROKES[ch] ? onLoad(STROKES[ch]) : onErr(new Error('no data ' + ch)),
   });
@@ -353,30 +351,18 @@ function stamp(ch) {
   void el.offsetWidth; if (ch) el.classList.add('on');
 }
 
-// casella con controllo: ricalco (A, o frase con aiuto) o a memoria (B, frase)
-const tracing = () => cur.grid ? cur.ph === 'A' : false;
 function startQuiz() {
-  const isTrace = tracing();
+  const isTrace = cur.stage === 'trace';
   writer.quiz({
     showHintAfterMisses: isTrace ? 1 : 3,
     leniency: isTrace ? 1.8 : 1.5, // tolleranza su posizione e dimensione del tratto (l'ordine resta controllato)
-    onMistake: () => { if (!isTrace) cur.mistakes++; fb(isTrace ? 'Segui il tratto rosso' : `Sbagliato (${cur.mistakes})`, 'bad'); },
+    onMistake: () => { cur.mistakes++; fb(isTrace ? 'Segui il tratto rosso' : `Sbagliato (${cur.mistakes})`, 'bad'); },
     onCorrectStroke: (d) => { markOrder(d.strokeNum + 1); fb('', ''); },
     onComplete: () => charDone(),
   });
 }
 function charDone() {
   if (cur.charDone) return; cur.charDone = true;
-  if (cur.grid && cur.ph === 'A') { // ricalco fatto: si passa alla casella a memoria
-    cur.ph = 'B'; fb('', '');
-    setTimeout(() => { if ($('#practice').classList.contains('active') && cur.ph === 'B') startPhase(); }, 250);
-    return;
-  }
-  if (cur.grid) { // a memoria fatto: restano le caselle libere
-    cur.ph = 'free'; markBoards(); renderOrder(curChar(), false);
-    if (cur.k < [...cur.c].length - 1) { fb('', ''); $('#btnReveal').hidden = true; $('#btnNext').hidden = false; return; }
-    return complete();
-  }
   if (cur.k < [...cur.c].length - 1 && !cur.done) {
     cur.k++; markBoards(); fb('', '');
     setTimeout(() => { if ($('#practice').classList.contains('active') && !cur.done) renderChar(); }, 250);
@@ -385,99 +371,41 @@ function charDone() {
 
 function renderItem() {
   const x = BYCHAR[cur.c];
-  cur.grid = !x.s;
-  $('#stage').textContent = x.s ? 'Frase' : cur.stage === 'trace' ? 'Nuovo' : cur.retry ? 'Secondo tentativo' : (srs[cur.c] && queue.every(q => q.stage === 'recall') ? 'Ripasso' : 'A memoria');
+  const isTrace = cur.stage === 'trace', W = multi();
+  $('#stage').textContent = x.s ? 'Frase' : isTrace ? 'Nuovo · ricalca' : cur.retry ? 'Secondo tentativo' : (srs[cur.c] && queue.every(q => q.stage === 'recall') ? 'Ripasso' : 'A memoria');
   $('#pinyin').textContent = x.p;
   $('#meaning').textContent = x.m;
   $('#btnPy').hidden = !x.s; $('#sayWord').classList.toggle('veiled', !!x.s && opts.hidePy);
   $('.example').hidden = !!x.s;
   if (!x.s) {
-    $('#exZh').textContent = x.ez.split(x.c).join('〇'.repeat([...x.c].length));
+    $('#exZh').textContent = isTrace ? x.ez : x.ez.split(x.c).join('〇'.repeat([...x.c].length));
     $('#exPy').textContent = x.ep;
     $('#exIt').textContent = x.ei;
   }
   $('#btnNext').hidden = true;
-  $('#btnCheck').hidden = !cur.grid;
-  $('#btnReveal').hidden = false;
+  $('#btnReveal').hidden = isTrace;
   $('#btnReveal').textContent = 'Aiuto';
   fb('', '');
   stamp('');
-  if (cur.grid) { cur.ph = 'A'; cur.anim = cur.stage === 'trace'; }
+  buildBoards();
   renderChar();
 }
 
 function renderChar() {
-  cur.help = (cur.help || 0) + 1; // annulla un aiuto ancora in corso sul carattere precedente
-  buildBoards();
-  if (cur.grid) {
-    if (multi()) $('#stage').textContent = $('#stage').textContent.replace(/ · \d+\/\d+$/, '') + ` · ${cur.k + 1}/${[...cur.c].length}`;
-    if (!(cur.ink && cur.ink.k === cur.k)) { cur.ink = Object.assign([[], []], { k: cur.k }); cur.checked = false; }
-    FREE.forEach((bi, j) => { cur.ink[j].forEach(st => inkPath(boards[bi].querySelector('.inkl'), st)); if (cur.checked) overlay('ans', bi); });
-    return startPhase();
-  }
-  for (let i = 0; i < cur.k; i++) showWritten(i);
+  const isTrace = cur.stage === 'trace';
   cur.charDone = false;
   markBoards();
-  renderOrder(curChar(), false);
-  makeWriter(curChar(), false);
-  startQuiz();
-}
-// griglia: prepara le caselle A e B secondo la fase raggiunta
-function startPhase() {
-  const c = curChar();
-  cur.charDone = false; markBoards();
-  if (cur.ph !== 'A') showWritten(0, c);
-  if (cur.ph === 'free') { showWritten(1, c); renderOrder(c, false); $('#btnReveal').hidden = true; return; }
-  $('#btnReveal').hidden = cur.ph === 'A';
-  renderOrder(c, cur.ph === 'A');
-  makeWriter(c, cur.ph === 'A', cur.ph === 'A' ? 0 : 1);
-  if (cur.ph === 'A' && cur.anim) { cur.anim = false; writer.animateCharacter({ onComplete: () => { writer.hideCharacter({ duration: 200 }); startQuiz(); } }); }
+  cur.help = (cur.help || 0) + 1; // annulla un aiuto ancora in corso sul carattere precedente
+  renderOrder(curChar(), isTrace);
+  makeWriter(curChar(), isTrace);
+  if (isTrace) writer.animateCharacter({ onComplete: () => { writer.hideCharacter({ duration: 200 }); startQuiz(); } });
   else startQuiz();
-}
-
-// ---------- caselle libere: inchiostro senza controllo, Verifica sovrappone il carattere giusto ----------
-function overlay(cls, i) { boards[i].insertAdjacentHTML('beforeend', charSvg(curChar(), cls)); }
-const inkD = st => st.length === 1 ? `M${st[0][0]} ${st[0][1]}l0 0`
-  : 'M' + st[0].join(' ') + st.slice(1).map((p, k) => { const q = st[k]; return `Q${q[0]} ${q[1]} ${(q[0] + p[0]) / 2} ${(q[1] + p[1]) / 2}`; }).join('') + 'L' + st[st.length - 1].join(' ');
-function inkPath(svg, st) {
-  const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', inkD(st)); svg.append(p); return p;
-}
-let inkAct = null; // { i, st, path, id }
-const boardAt = (x, y) => boards.findIndex(b => { const r = b.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
-function inkPt(i, x, y) {
-  const r = boards[i].getBoundingClientRect();
-  return [Math.round((x - r.left) / r.width * 1000) / 10, Math.round((y - r.top) / r.height * 1000) / 10];
-}
-function inkStart(x, y, id) {
-  if (!cur || !cur.grid || inkAct) return false;
-  const i = boardAt(x, y), j = FREE.indexOf(i);
-  if (j < 0) return false;
-  if (cur.checked) { cur.checked = false; boards.forEach(b => b.querySelectorAll('.cs.ans').forEach(e => e.remove())); } // si riscrive: via il confronto
-  const st = [inkPt(i, x, y)]; cur.ink[j].push(st);
-  inkAct = { i, st, id, path: inkPath(boards[i].querySelector('.inkl'), st) };
-  return true;
-}
-function inkMove(x, y) {
-  if (!inkAct) return;
-  const p = inkPt(inkAct.i, x, y), l = inkAct.st[inkAct.st.length - 1];
-  if (Math.hypot(p[0] - l[0], p[1] - l[1]) < 0.6) return;
-  inkAct.st.push(p); inkAct.path.setAttribute('d', inkD(inkAct.st));
-}
-function inkEnd() { inkAct = null; }
-function clearFree() {
-  cur.ink = Object.assign([[], []], { k: cur.k }); cur.checked = false; inkAct = null;
-  FREE.forEach(i => { boards[i].querySelector('.inkl').innerHTML = ''; boards[i].querySelectorAll('.cs').forEach(e => e.remove()); });
-}
-function check() {
-  if (!cur.grid) return;
-  cur.checked = !cur.checked; // secondo tocco: toglie il confronto
-  FREE.forEach(i => { boards[i].querySelectorAll('.cs.ans').forEach(e => e.remove()); if (cur.checked) overlay('ans', i); });
 }
 
 function complete() {
   if (cur.done) return; cur.done = true;
   tick(); logAdd('n');
-  if (cur.graded) { fb('', ''); $('#btnNext').hidden = false; markBoards(); return; }
+  if (cur.graded) { fb('', ''); $('#btnNext').hidden = false; return; }
   cur.graded = true;
   if (cur.stage === 'trace') logAdd('nw');
   const x = BYCHAR[cur.c];
@@ -487,6 +415,8 @@ function complete() {
     results[q]++; sentLog[cur.c] = Date.now(); save();
     stamp({ good: '优', ok: '良', fail: '再写' }[q]);
     fb(q === 'ok' ? (cur.mistakes === 1 ? '1 errore' : `${cur.mistakes} errori`) : '', q === 'fail' ? 'bad' : 'ok');
+  } else if (cur.stage === 'trace') {
+    stamp('好'); fb('', '');
   } else if (cur.retry) {
     // secondo tentativo nella stessa sessione: solo pratica, il ripasso resta fissato a domani
     const ok = cur.mistakes === 0 && !cur.revealed; stamp(ok ? '好' : '再写');
@@ -502,7 +432,7 @@ function complete() {
     if (q === 'fail') { queue.push({ c: cur.c, stage: 'recall', retry: true }); total++; }
   }
   markBoards();
-  if ($('#order').hidden && !multi()) renderOrder(curChar(), true);
+  if ($('#order').hidden) renderOrder(curChar(), true);
   markOrder(-1);
   $('#btnReveal').hidden = true;
   $('#btnNext').hidden = false;
@@ -711,6 +641,7 @@ function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.fl
 // Hanzi Writer legge touches[0]: con il palmo appoggiato prenderebbe il punto sbagliato.
 // Intercetto i touch in fase di capture e inoltro solo il tocco scelto come eventi mouse.
 let activeTouch = null;
+function svgNode() { return boards[cur ? cur.k : 0]?.querySelector('.writer svg'); }
 const stylusOnly = () => opts.pencil === null ? opts.sawStylus : opts.pencil;
 function pickTouch(list) {
   if (!opts.sawStylus && [...list].some(t => t.touchType === 'stylus')) { opts.sawStylus = true; save(); $('#optPencil').checked = stylusOnly(); }
@@ -721,32 +652,24 @@ function pickTouch(list) {
 function fire(type, t, target) {
   target.dispatchEvent(new MouseEvent(type, { clientX: t.clientX, clientY: t.clientY, bubbles: true, cancelable: true, buttons: 1 }));
 }
-let activeSvg = null;
 function onTouch(e) {
+  const svg = svgNode();
   e.preventDefault(); e.stopPropagation();
-  if (!cur) return;
+  if (!svg) return;
   if (e.type === 'touchstart') {
-    if (activeTouch !== null || inkAct) return;
+    if (activeTouch !== null) return;
     const t = pickTouch(e.changedTouches); if (!t) return;
-    if (inkStart(t.clientX, t.clientY, t.identifier)) return; // casella libera
-    // nelle caselle con controllo si scrive solo in quella attiva
-    const a = activeIdx(); if (a < 0 || cur.done || boardAt(t.clientX, t.clientY) !== a) return;
-    const svg = boards[a].querySelector('.writer svg'); if (!svg) return;
-    activeTouch = t.identifier; activeSvg = svg; fire('mousedown', t, svg);
-  } else if (inkAct) {
-    const t = [...e.changedTouches].find(t => t.identifier === inkAct.id); if (!t) return;
-    if (e.type === 'touchmove') inkMove(t.clientX, t.clientY); else inkEnd();
+    // si scrive solo nella griglia attiva
+    const r = boards[cur.k].getBoundingClientRect();
+    if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) return;
+    activeTouch = t.identifier; fire('mousedown', t, svg);
   } else {
     const t = [...e.changedTouches].find(t => t.identifier === activeTouch); if (!t) return;
-    if (e.type === 'touchmove') fire('mousemove', t, activeSvg);
+    if (e.type === 'touchmove') fire('mousemove', t, svg);
     else { fire('mouseup', t, document); activeTouch = null; }
   }
 }
 const boardsEl = $('#boards');
-// mouse (Mac) per la scrittura libera
-boardsEl.addEventListener('mousedown', e => { if (cur && cur.grid && e.isTrusted && inkStart(e.clientX, e.clientY, 'm')) e.preventDefault(); });
-window.addEventListener('mousemove', e => { if (inkAct && inkAct.id === 'm') inkMove(e.clientX, e.clientY); });
-window.addEventListener('mouseup', () => { if (inkAct && inkAct.id === 'm') inkEnd(); });
 ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(t => boardsEl.addEventListener(t, onTouch, { capture: true, passive: false }));
 document.addEventListener('gesturestart', e => e.preventDefault());
 
@@ -768,35 +691,23 @@ $('#sayEx').onclick = () => cur && say(BYCHAR[cur.c].ez);
 if (!canSpeak) $$('.say .spk').forEach(s => s.remove());
 $('#btnStats').onclick = $('#btnStats2').onclick = () => { show('stats'); renderStats(); };
 $$('[data-back]').forEach(b => b.onclick = () => { renderHome(); show('home'); });
-$('#btnExit').onclick = () => { tickStop(); inkAct = null; if (writer) writer.cancelQuiz(); if (results.good + results.ok + results.fail) finish(); else { renderHome(); show('home'); } };
-$('#btnNext').onclick = () => {
-  if (cur && cur.grid && !cur.done && cur.ph === 'free' && cur.k < [...cur.c].length - 1) { // carattere successivo della parola
-    cur.k++; cur.ph = 'A'; cur.anim = cur.stage === 'trace'; $('#btnNext').hidden = true; fb('', ''); return renderChar();
-  }
-  nextItem();
-};
-$('#btnCheck').onclick = () => check();
-const quizOpen = () => cur && !cur.done && !cur.charDone && activeIdx() >= 0;
+$('#btnExit').onclick = () => { tickStop(); if (writer) writer.cancelQuiz(); if (results.good + results.ok + results.fail) finish(); else { renderHome(); show('home'); } };
+$('#btnNext').onclick = () => nextItem();
 $('#btnAnim').onclick = () => {
-  if (!writer || !quizOpen()) return;
-  if (!tracing()) cur.revealed = true;
+  if (!writer) return;
+  if (cur.stage === 'recall' && !cur.done) cur.revealed = true;
   writer.cancelQuiz();
-  writer.animateCharacter({ onComplete: () => { if (quizOpen()) { writer.hideCharacter({ duration: 200 }); startQuiz(); } } });
+  writer.animateCharacter({ onComplete: () => { if (!cur.done) { writer.hideCharacter({ duration: 200 }); startQuiz(); } } });
 };
 $('#btnRestart').onclick = () => {
-  if (!cur) return;
-  if (cur.grid) clearFree();
-  if (cur.done) { // ripetizione libera dell'intera voce, senza nuovo voto
-    cur.graded = true; cur.done = false; cur.k = 0; if (cur.grid) { cur.ph = 'A'; cur.anim = false; }
-    stamp(''); fb('', ''); $('#btnNext').hidden = true; return renderChar();
-  }
-  if (!writer || !quizOpen()) return;
+  if (!writer) return;
+  if (cur.done) { cur.graded = true; cur.done = false; cur.k = 0; stamp(''); buildBoards(); return renderChar(); } // ripetizione libera dell'intera parola
   cur.charDone = false; writer.cancelQuiz(); writer.hideCharacter(); startQuiz();
 };
 // aiuto = sbirciata: carattere e ordine dei tratti per 2 secondi, poi si scrive a memoria
 const HELP_MS = 2000;
 $('#btnReveal').onclick = () => {
-  if (!writer || !quizOpen() || tracing()) return;
+  if (!writer || cur.done) return;
   cur.revealed = true; const h = ++cur.help, w = writer;
   w.showOutline(); renderOrder(curChar(), true); fb('', '');
   setTimeout(() => { if (cur.help === h && writer === w && !cur.charDone) { w.hideOutline(); $('#order').hidden = true; } }, HELP_MS);
@@ -826,7 +737,7 @@ let rT; window.addEventListener('resize', () => {
   rT = setTimeout(() => {
     if ($('#home').classList.contains('active')) fillRows();
     if ($('#errors').classList.contains('active')) renderErrors();
-    if ($('#practice').classList.contains('active') && cur && (cur.grid || !cur.done)) { inkAct = null; activeTouch = null; renderChar(); }
+    if ($('#practice').classList.contains('active') && cur && !cur.done) { buildBoards(); for (let i = 0; i < cur.k; i++) showWritten(i); renderChar(); }
   }, 250);
 });
 
